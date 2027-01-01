@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>Букет із літер</title>
+<style>
+:root{--bg:#050607;--ink:#f3eee6;--dim:#8b938f;--panel:#10161a;--line:#222c31;--mono:ui-monospace,"SF Mono",Menlo,"Roboto Mono",Consolas,"DejaVu Sans Mono",monospace}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;background:var(--bg);color:var(--ink);overflow:hidden;overscroll-behavior:none;-webkit-user-select:none;user-select:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
+#low{position:fixed;left:0;right:0;bottom:0;padding:0 16px calc(16px + env(safe-area-inset-bottom));pointer-events:none;max-width:560px;margin:auto}
+#wish{font:500 19px/1.35 system-ui,sans-serif;text-align:center;text-wrap:balance;opacity:0;transition:opacity 1.4s;overflow-wrap:anywhere}
+#wish.on{opacity:1}
+#hint{font:13px/1.4 system-ui,sans-serif;color:var(--dim);text-align:center;margin:6px 0 14px}
+#code{background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden;font:11px/16px var(--mono)}
+#bar{padding:6px 12px;color:var(--dim);border-bottom:1px solid var(--line)}
+#view{height:88px;overflow:hidden;padding:4px 0}
+#lines{white-space:pre;transition:transform .35s}
+#lines i{display:inline-block;width:34px;padding-right:10px;text-align:right;color:#59645f;font-style:normal}
+#lines div{height:16px;overflow:hidden;text-overflow:ellipsis}
+@media(max-height:560px){#code{display:none}}
+@media(prefers-reduced-motion:reduce){#lines,#wish{transition:none}}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Букет, складений з літер побажання"></canvas>
+<div id="low"><p id="wish"></p><p id="hint">Крути пальцем. Торкнись, щоб розсипати.</p>
+<div id="code" aria-hidden="true"><div id="bar"></div><div id="view"><div id="lines"></div></div></div></div>
+<script>
+// ---------- що подарували: перша літера = квітка, далі побажання в base64url ----------
+const FLOWERS={l:['Лілії','lilies'],r:['Троянди','roses'],t:['Тюльпани','tulips'],s:['Соняшники','sunflowers']};
+function readGift(){
+  const q=new URLSearchParams(location.search),h=new URLSearchParams(location.hash.slice(1));
+  const raw=q.get('g')||q.get('tgWebAppStartParam')||h.get('tgWebAppStartParam')||
+    new URLSearchParams(h.get('tgWebAppData')||'').get('start_param')||'';
+  let wish='';
+  try{const b=atob(raw.slice(1).replace(/-/g,'+').replace(/_/g,'/'));
+    wish=new TextDecoder().decode(Uint8Array.from(b,c=>c.charCodeAt(0))).trim()}catch(e){}
+  return {kind:FLOWERS[raw[0]]?raw[0]:'l',wish};
+}
+const gift=readGift(),still=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const $=id=>document.getElementById(id);
+$('wish').textContent=gift.wish;
+const letters=[...gift.wish.toUpperCase()].filter(c=>/[\p{L}\p{N}]/u.test(c));
+if(!letters.length)letters.push(...'ДЛЯТЕБЕ');
+
+// ---------- Telegram (сторінка працює і без нього) ----------
+const tgs=document.createElement('script');tgs.src='https://telegram.org/js/telegram-web-app.js';
+tgs.onload=()=>{const t=window.Telegram&&Telegram.WebApp;if(!t)return;
+  try{t.ready();t.expand();if(t.isVersionAtLeast('6.1')){t.setHeaderColor('#050607');t.setBackgroundColor('#050607')}
+  if(t.isVersionAtLeast('7.7'))t.disableVerticalSwipes()}catch(e){}};
+document.head.append(tgs);
+const buzz=()=>{try{Telegram.WebApp.HapticFeedback.impactOccurred('light')}catch(e){}};
+
+// ---------- геометрія ----------
+let seed=7;const rnd=()=>{seed=(seed*16807)%2147483647;return seed/2147483647};
+const mix=(a,b,k)=>a+(b-a)*k,smooth=(a,b,x)=>{x=Math.min(1,Math.max(0,(x-a)/(b-a)));return x*x*(3-2*x)};
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const norm=a=>{const l=Math.hypot(...a)||1;return a.map(v=>v/l)};
+const PAL={l:['#fff1f4','#ff9db8','#ffb13d'],r:['#ff4d63','#ff8a94','#d4233f'],t:['#ff8f4a','#ffd25e','#f0517f'],s:['#ffc928','#ff9a1f','#8a4f2a']}[gift.kind]
+  .concat(['#4fae6a','#7fd08a','#f3e3c3','#9aa39f']);
+const P=[]; // x,y,z, anchor xyz, normal xyz, color, shade, delay, seed
+const put=(p,a,n,c,sh,d)=>P.push([...p,...a,...n,c,sh,d,rnd()]);
+const polar=(r,y,a,w)=>[r*Math.cos(a)-w*Math.sin(a),y,r*Math.sin(a)+w*Math.cos(a)];
+// кожна квітка: список [скільки точок, колір, функція(s 0..1, t -1..1) -> точка, тінь(s,t)]
+function petals(){
+  const L=[],TAU=Math.PI*2;
+  if(gift.kind==='l'){
+    for(let k=0;k<6;k++){const a=k*TAU/6;
+      L.push([620,k%2?1:0,(s,t)=>polar(.08+1.05*Math.pow(s,1.35),.95*s-.75*s**4,a,t*.33*Math.sin(Math.PI*Math.pow(s,.75))),(s,t)=>(.45+.55*s)*(Math.abs(t)<.12?.6:1)]);
+      L.push([45,2,(s,t)=>polar(.04+.3*s,.78*s,a+.5,t*.035),()=>1.15])}
+  }else if(gift.kind==='r'){
+    for(let j=0;j<5;j++)for(let k=0;k<3+(j>1?2:0);k++){const n=3+(j>1?2:0),a=k*TAU/n+j*.9,R=.13+.17*j,H=.98-.09*j;
+      L.push([150+j*70,j%2?1:(j?0:2),(s,t)=>{const A=a+t*TAU/n*.58,r=R*(.5+.6*Math.sqrt(s))+.16*(j/4)*s**5;return[r*Math.cos(A),H*s-.1*t*t*s-.1*(j/4)*s**6,r*Math.sin(A)]},(s,t)=>(.28+.8*s**2)*(1-.35*Math.abs(t)**4)])}
+  }else if(gift.kind==='t'){
+    for(let k=0;k<6;k++){const a=k*TAU/6,o=k%2?.07:0;
+      L.push([520,k%2?2:0,(s,t)=>{const A=a+t*.62*Math.pow(Math.sin(Math.PI*(.12+.86*s)),.6),r=(.5+o)*Math.pow(Math.sin(Math.PI*(.06+.76*s)),.7);return[r*Math.cos(A),1.3*s,r*Math.sin(A)]},(s,t)=>(.5+.5*s)*(1-.5*Math.abs(t)**3)]);
+      L.push([60,1,(s,t)=>polar((.5+o)*Math.pow(Math.sin(Math.PI*(.7+.12*s)),.7)+.02,1.3*(.84+.16*s),a,t*.12*(1-s)),()=>1.1])}
+  }else{
+    for(let k=0;k<30;k++){const a=k*TAU/15+(k>14?.21:0),b=k>14;
+      L.push([120,b?1:0,(s,t)=>polar(.4+(b?.62:.7)*s,.16*Math.sin(s*2.6)-(b?.06:0),a,t*.11*Math.sin(Math.PI*(.15+.85*s))),s=>.5+.5*s])}
+    L.push([900,2,(s,t)=>{const A=t*Math.PI,r=.43*Math.sqrt(s);return[r*Math.cos(A),.16-.35*r*r,r*Math.sin(A)]},s=>s>.55?1.1:.6]);
+  }
+  return L;
+}
+const SCALE={l:.9,r:.86,t:.9,s:.84}[gift.kind],shape=petals();
+const KNOT=[0,-1.15,0];
+const heads=[[0,1.75,0,0]];
+for(let k=0;k<5;k++){const a=k*Math.PI*.4+.3;heads.push([1.38*Math.cos(a),.6+(k%2)*.42,1.38*Math.sin(a),.35+k*.12])}
+heads.forEach(([x,y,z,late],i)=>{
+  const H=[x,y,z],up=norm(gift.kind==='s'?[x*1.5+.02,i?.45:.7,z*1.5+(i?0:1)]:[x*.85+.01,1.15,z*.85]);
+  const e1=norm(cross(up,[.3,.1,1])),e2=cross(up,e1);
+  const world=p=>[0,1,2].map(q=>H[q]+SCALE*(p[0]*e1[q]+p[1]*up[q]+p[2]*e2[q]));
+  for(const [n,c,f,sh] of shape)for(let j=0;j<n;j++){
+    const s=.02+.97*rnd(),t=rnd()*2-1,p=world(f(s,t)),q=world(f(s+.01,t)),r=world(f(s,t+.01));
+    put(p,H,norm(cross(q.map((v,m)=>v-p[m]),r.map((v,m)=>v-p[m]))),c,sh(s,t),1.3+late+s*.5)}
+  // стебло: зверху до вузла, далі трохи врозтіч
+  const foot=[-x*.33+(i?0:.05),-3.05-(i%3)*.16,-z*.33];
+  for(let j=0;j<900;j++){const u=rnd(),a=rnd()*6.283;
+    let c;if(u<.55){const k=u/.55,b=1-k;c=[0,1,2].map(q=>b*b*H[q]+2*b*k*(q===1?mix(H[1],KNOT[1],.55):H[q]*.45)+k*k*KNOT[q])}
+    else c=[0,1,2].map(q=>mix(KNOT[q],foot[q],(u-.55)/.45));
+    const n=[Math.cos(a),0,Math.sin(a)],w=.075;
+    put([c[0]+n[0]*w,c[1],c[2]+n[2]*w],[0,-3.2,0],n,3,.85,(1-u)*1.3)}
+});
+for(let k=0;k<7;k++){const a=k*.9+.5,l=1.5+rnd()*.5; // листя
+  for(let j=0;j<330;j++){const s=rnd(),t=rnd()*2-1,p=polar(.1+.95*s**1.3,KNOT[1]+l*s-.35*s**3,a,t*.16*Math.sin(Math.PI*s));
+    put(p,KNOT,norm([-Math.cos(a)*.8,.6,-Math.sin(a)*.8]),Math.abs(t)<.15?3:4,.5+.3*s,.9+s*.6)}}
+for(let j=0;j<700;j++){const a=rnd()*6.283,y=rnd(); // стрічка
+  put([.3*Math.cos(a),KNOT[1]-.16+y*.3,.3*Math.sin(a)],KNOT,[Math.cos(a),0,Math.sin(a)],5,1,1.1)}
+const N=P.length,F=13,D=new Float32Array(N*F);P.forEach((p,i)=>D.set(p,i*F));
+const dust=Array.from({length:70},()=>[rnd(),rnd(),.004+rnd()*.012,rnd()*6]);
+
+// ---------- малювання: сітка комірок, у кожній найближча точка ----------
+const cv=$('c'),g=cv.getContext('2d',{alpha:false});
+let W,Hh,dpr,cw,ch,cols,rows,zb,cb,bb,cx,cy,unit,atlas,slots,LV=9;
+function resize(){
+  dpr=Math.min(devicePixelRatio||1,3);W=innerWidth;Hh=innerHeight;cv.width=W*dpr;cv.height=Hh*dpr;
+  const free=Hh-$('low').offsetHeight-12;
+  unit=Math.min(free/7.0,W/5.1);cx=W/2;cy=12+(free-12)*.535;
+  cw=Math.max(4.6,Math.min(8,unit/15.5));ch=cw*1.32;cols=Math.ceil(W/cw);rows=Math.ceil(Hh/ch);
+  zb=new Float32Array(cols*rows);cb=new Uint8Array(cols*rows);bb=new Float32Array(cols*rows);
+  // атлас готових літер, щоб телефон не малював текст щокадру
+  const u=[...new Set(letters)],sw=Math.ceil(cw*dpr)+2,sh=Math.ceil(ch*dpr)+2;
+  slots=letters.map(l=>u.indexOf(l));atlas=document.createElement('canvas');atlas.width=sw*u.length;atlas.height=sh*PAL.length*LV;atlas.sw=sw;atlas.sh=sh;
+  const a=atlas.getContext('2d');a.font=`700 ${cw*1.5*dpr}px ui-monospace,Menlo,"Roboto Mono","DejaVu Sans Mono",monospace`;a.textAlign='center';a.textBaseline='middle';
+  PAL.forEach((c,i)=>{for(let b=0;b<LV;b++){a.fillStyle=c;a.globalAlpha=.1+.9*(b+1)/LV;u.forEach((l,k)=>a.fillText(l,sw*(k+.5),sh*(i*LV+b+.5),sw))}});
+}
+let yaw=.3,spin=.45,pitch=.2,drag=null,tapAt=-99,T=0,last=0;
+function glyph(x,y,c,b){const k=Math.max(0,Math.min(LV-1,(b*LV)|0)),i=slots[(x+y*7)%slots.length];
+  g.drawImage(atlas,i*atlas.sw,(c*LV+k)*atlas.sh,atlas.sw,atlas.sh,(x*cw*dpr)|0,(y*ch*dpr)|0,atlas.sw,atlas.sh)}
+function frame(ms){
+  const dt=Math.min(.05,(ms-last)/1000);last=ms;T+=dt;
+  if(!drag){spin+=((still?0:.45)-spin)*Math.min(1,dt*1.5);yaw+=spin*dt}
+  const t=still?99:T,st=T-tapAt,sy=Math.sin(yaw),cyw=Math.cos(yaw),sp=Math.sin(pitch),cp=Math.cos(pitch);
+  zb.fill(-99);
+  for(let i=0;i<N*F;i+=F){
+    const k=smooth(D[i+11],D[i+11]+1.3,t);if(k<=0)continue;
+    let x=mix(D[i+3],D[i],k),y=mix(D[i+4],D[i+1],k),z=mix(D[i+5],D[i+2],k),f=1;
+    const s=D[i+12];
+    if(st<5.2){const o=smooth(s*.5,s*.5+1.5,st)*(1-smooth(2.5+s*.6,4.3+s*.6,st));
+      if(o>0){if((s*7919)%1<o*.86)continue;const a=s*977,b=s*3571;x+=Math.cos(a)*o*(1+s*2.5);z+=Math.sin(a)*o*(1+s*2.5);y+=(Math.sin(b)*2.4-.5)*o;f=1-o*.55}}
+    const X=x*cyw+z*sy,Z=z*cyw-x*sy,Y=y*cp-Z*sp,Q=y*sp+Z*cp,pz=11/(11-Q);
+    const gx=((cx+X*unit*pz)/cw)|0,gy=((cy-(Y+.25)*unit*pz)/ch)|0;
+    if(gx<0||gy<0||gx>=cols||gy>=rows)continue;
+    const c=gy*cols+gx;if(Q<=zb[c])continue;zb[c]=Q;
+    const nx=D[i+6]*cyw+D[i+8]*sy,nz=D[i+8]*cyw-D[i+6]*sy,l=Math.abs(nx*-.4+D[i+7]*.55+nz*.73);
+    cb[c]=D[i+9];bb[c]=(.3+.8*l)*D[i+10]*f*(.72+.14*(Q+2))*k;
+  }
+  g.fillStyle='#050607';g.fillRect(0,0,cv.width,cv.height);
+  for(const d of dust){const y=(d[1]+T*d[2])%1;glyph((d[0]*cols)|0,(y*rows)|0,6,.2+.2*Math.sin(T+d[3]))}
+  for(let y=0,c=0;y<rows;y++)for(let x=0;x<cols;x++,c++)if(zb[c]>-99){const e=zb[c]+.3; // контур: темніше там, де хтось стоїть попереду
+    glyph(x,y,cb[c],bb[c]*((x&&zb[c-1]>e)||(x<cols-1&&zb[c+1]>e)||(y&&zb[c-cols]>e)||(y<rows-1&&zb[c+cols]>e)?.35:1))}
+  if(t>3.4)$('wish').classList.add('on');
+  requestAnimationFrame(frame);
+}
+cv.onpointerdown=e=>{drag={x:e.clientX,y:e.clientY,m:0};cv.setPointerCapture(e.pointerId)};
+cv.onpointermove=e=>{if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;drag.m+=Math.abs(dx)+Math.abs(dy);
+  yaw+=dx*.01;spin=dx*.3;pitch=Math.max(-.15,Math.min(.9,pitch+dy*.006));drag.x=e.clientX;drag.y=e.clientY};
+cv.onpointerup=()=>{if(drag&&drag.m<8&&T-tapAt>5.2&&T>3){tapAt=T;buzz()}drag=null};
+cv.onpointercancel=()=>drag=null;
+
+// ---------- віконце з кодом ----------
+const name=FLOWERS[gift.kind][1];$('bar').textContent=name+'.js';
+const src=`const wish = ${JSON.stringify(gift.wish||'Для тебе')};
+const letters = [...wish.toUpperCase()];
+const bouquet = grow("${name}", { stems: 6 });
+
+function bloom(point, time) {
+  const k = smooth(point.delay, time);
+  return mix(point.bud, point.petal, k);
+}
+
+function draw(time) {
+  for (const point of bouquet) {
+    const p = rotate(bloom(point, time));
+    const cell = project(p);
+    if (cell.isBehind) continue;
+    cell.letter = letters[cell.index];
+    cell.light = shine(point.normal);
+  }
+}
+
+function touch() {
+  bouquet.scatter();
+  bouquet.gather();
+}
+
+draw(now);`.split('\n');
+let ln=0,chr=0;
+function type(){
+  if(still){src.forEach((s,i)=>line(i,s));return}
+  if(ln>=src.length)return;
+  if(!chr)line(ln,'');chr+=2;$('lines').lastChild.lastChild.data=src[ln].slice(0,chr)||' ';
+  $('lines').style.transform=`translateY(${-Math.max(0,ln-4)*16}px)`;
+  if(chr>=src[ln].length){ln++;chr=0}setTimeout(type,chr?38:130)}
+function line(i,s){const d=document.createElement('div'),n=document.createElement('i');n.textContent=i+1;d.append(n,document.createTextNode(s||' '));$('lines').append(d)}
+addEventListener('resize',resize);resize();type();requestAnimationFrame(m=>{last=m;frame(m)});
+</script>
+</body>
+</html>
